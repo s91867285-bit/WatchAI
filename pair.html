@@ -118,13 +118,9 @@ document.getElementById("submit").addEventListener("click", async function () {
   try {
     var topic = await topicFor(code);
     var message = await encryptConfig(code, JSON.stringify(config));
-    var resp = await fetch("https://ntfy.sh/" + topic, {
-      method: "POST",
-      body: message,
-      headers: {"Content-Type": "text/plain"}
-    });
-    if (!resp.ok) throw new Error("HTTP " + resp.status);
-    showMsg(true, "已发送。看手表：导入成功会自动刷新设置页并提示。没反应就确认短码没过期、手表联网正常，再重新生成短码发一次。");
+    // ntfy.sh 自2026-12-16起拦截跨站网页fetch发布；改用地址栏直达发布（导航请求不受拦截）
+    showMsg(true, "正在发送…跳转后看手表：导入成功会自动刷新设置页并提示。发送完按返回键回到本页。");
+    location.href = "https://ntfy.sh/" + topic + "/publish?message=" + encodeURIComponent(message);
   } catch (e) {
     showMsg(false, "发送失败：" + e.message + "。检查手机网络后重试；短码过期就回手表重新生成。");
   } finally {
