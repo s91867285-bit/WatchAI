@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>手表AI 配对导入</title>
+<style>
+body{font-family:sans-serif;background:#0B1020;color:#EEF1F8;margin:0;padding:20px}
+h2{color:#F5B94C;margin:4px 0}
+label{display:block;margin:14px 0 4px;color:#A3ADC4;font-size:14px}
+input{width:100%;box-sizing:border-box;padding:13px;border-radius:10px;border:1px solid #2A3550;
+background:#1A2238;color:#EEF1F8;font-size:16px}
+#code{font-size:24px;letter-spacing:4px;text-align:center}
+button{width:100%;margin-top:24px;padding:16px;border:0;border-radius:14px;background:#F5B94C;
+color:#000;font-size:18px;font-weight:bold}
+button:disabled{opacity:.5}
+.tip{color:#A3ADC4;font-size:13px;line-height:1.7}
+#msg{margin-top:16px;padding:14px;border-radius:12px;display:none;line-height:1.7;font-size:15px}
+#msg.ok{display:block;background:#123528;color:#7DE8B8}
+#msg.err{display:block;background:#3A1620;color:#FF9EBB}
+</style>
+</head>
+<body>
+<h2>手表AI 配对导入</h2>
+<p class="tip">手表设置页点「联网短码配对」，把手表上显示的8位短码填到下面，再粘贴配置提交。
+留空的项不改动手表原有设置。配置在本页加密后才发出，中转只看到密文；本页不保存任何Key。
+短码5分钟内有效。</p>
+
+<label>8位短码（手表上显示）*</label>
+<input id="code" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="12345678">
+
+<label>聊天 API Key</label>
+<input id="apiKey" autocomplete="off" autocapitalize="none" spellcheck="false">
+<label>聊天 Base URL（可选）</label>
+<input id="baseUrl" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://open.bigmodel.cn/api/paas/v4">
+<label>聊天模型名（可选）</label>
+<input id="model" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="glm-4.7-flash">
+
+<label>讯飞 APPID</label>
+<input id="xfAppId" autocomplete="off" autocapitalize="none" spellcheck="false">
+<label>讯飞 APIKey</label>
+<input id="xfApiKey" autocomplete="off" autocapitalize="none" spellcheck="false">
+<label>讯飞 APISecret</label>
+<input id="xfApiSecret" autocomplete="off" autocapitalize="none" spellcheck="false">
+
+<label>自定义语音 Base URL（可选）</label>
+<input id="asrBaseUrl" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://api.siliconflow.cn/v1">
+<label>自定义语音模型名（可选）</label>
+<input id="asrModel" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="FunAudioLLM/SenseVoiceSmall">
+<label>自定义语音 API Key（可选）</label>
+<input id="asrApiKey" autocomplete="off" autocapitalize="none" spellcheck="false">
+
+<button id="submit">加密发送到手表</button>
+<div id="msg"></div>
+
+<script>
+"use strict";
+// 协议参数（与手表 NetPair.kt 逐项一致）：
+// topic = "watchai-" + SHA-256("watchai-pair-v1:"+短码) hex 前32位
+// 密钥 = PBKDF2-HMAC-SHA256(短码, salt=随机16字节, 200000次, 256bit)
+// AES-GCM, IV=随机12字节, message = Base64(salt+iv+ciphertext) 标准字母表
+var FIELDS = ["apiKey","baseUrl","model","xfAppId","xfApiKey","xfApiSecret",
+              "asrBaseUrl","asrModel","asrApiKey"];
+var ITERATIONS = 200000, SALT_LEN = 16, IV_LEN = 12;
+
+function showMsg(ok, text) {
+  var m = document.getElementById("msg");
+  m.className = ok ? "ok" : "err";
+  m.textContent = text;
+}
+function bytesToB64(bytes) {
+  var s = "";
+  for (var i = 0; i < bytes.length; i += 8192) {
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  }
+  return btoa(s);
+}
+async function topicFor(code) {
+  var data = new TextEncoder().encode("watchai-pair-v1:" + code);
+  var hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  var hex = "";
+  hash.forEach(function (b) { hex += b.toString(16).padStart(2, "0"); });
+  return "watchai-" + hex.substring(0, 32);
+}
+async function encryptConfig(code, plainJson) {
+  var salt = crypto.getRandomValues(new Uint8Array(SALT_LEN));
+  var iv = crypto.getRandomValues(new Uint8Array(IV_LEN));
+  var baseKey = await crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(code), "PBKDF2", false, ["deriveKey"]);
+  var key = await crypto.subtle.deriveKey(
+    {name: "PBKDF2", salt: salt, iterations: ITERATIONS, hash: "SHA-256"},
+    baseKey, {name: "AES-GCM", length: 256}, false, ["encrypt"]);
+  var ct = new Uint8Array(await crypto.subtle.encrypt(
+    {name: "AES-GCM", iv: iv}, key, new TextEncoder().encode(plainJson)));
+  var raw = new Uint8Array(salt.length + iv.length + ct.length);
+  raw.set(salt, 0); raw.set(iv, salt.length); raw.set(ct, salt.length + iv.length);
+  return bytesToB64(raw);
+}
+
+document.getElementById("submit").addEventListener("click", async function () {
+  var btn = this;
+  var code = document.getElementById("code").value.trim();
+  if (!/^\d{8}$/.test(code)) { showMsg(false, "短码要填手表上显示的8位数字。"); return; }
+  var config = {};
+  FIELDS.forEach(function (f) {
+    var v = document.getElementById(f).value.trim();
+    if (v) config[f] = v;
+  });
+  if (Object.keys(config).length === 0) {
+    showMsg(false, "至少填一项配置再提交。"); return;
+  }
+  if (!window.crypto || !crypto.subtle) {
+    showMsg(false, "当前浏览器不支持加密（WebCrypto）。请用手机系统浏览器打开本页再试。");
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "加密发送中…";
+  try {
+    var topic = await topicFor(code);
+    var message = await encryptConfig(code, JSON.stringify(config));
+    var resp = await fetch("https://ntfy.sh/" + topic, {
+      method: "POST",
+      body: message,
+      headers: {"Content-Type": "text/plain"}
+    });
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    showMsg(true, "已发送。看手表：导入成功会自动刷新设置页并提示。没反应就确认短码没过期、手表联网正常，再重新生成短码发一次。");
+  } catch (e) {
+    showMsg(false, "发送失败：" + e.message + "。检查手机网络后重试；短码过期就回手表重新生成。");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "加密发送到手表";
+  }
+});
+</script>
+</body>
+</html>
